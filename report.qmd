@@ -1,0 +1,125 @@
+---
+title: "Stream Quality Analysis"
+subtitle: "February 2026"
+author: "3D Source"
+date: today
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    toc-title: "Contents"
+    self-contained: true
+    code-fold: true        # hides code but adds a "Show Code" toggle
+    number-sections: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{python}
+import pandas as pd
+import numpy as np
+import duckdb
+```
+
+# Executive Summary
+
+> *Text goes here*
+
+---
+
+# Activity Overview
+
+```{python}
+
+# clean up jsonl and create 'events' table
+
+duckdb.sql("""
+    CREATE OR REPLACE VIEW events AS
+    SELECT
+        properties['distinct_id'] AS distinct_id,
+        event AS event,
+        properties['time'] AS time,
+        properties['runTime'] AS run_time,
+        properties['$os'] AS os,
+        properties['$browser'] AS browser,
+        properties['$city'] AS city,
+        properties['$region'] AS region,
+        properties['mp_country_code'] AS country,
+        properties['instanceName'] AS instance_name,
+        properties['VideoEncoderQP'] AS qp,
+        properties['rtt'] AS rtt,
+        properties['bitrate'] AS bitrate,
+        properties['framesPerSecond'] AS fps
+    FROM 'data/arhaus-feb-2026.jsonl'
+""")
+
+# merge data
+
+# load instance name/location lookup and register it
+lookup = pd.read_csv("data/instance_locations.csv")
+duckdb.register("lookup", lookup)
+
+# join both tables
+duckdb.sql("""
+    CREATE OR REPLACE TABLE events_enriched AS
+    SELECT 
+        e.*,
+        l.familiar,
+        l.location
+    FROM events e
+    LEFT JOIN lookup l ON e.instance_name = l.instance_name
+""")
+
+# verify
+#duckdb.sql("SELECT * FROM events_enriched LIMIT 10").df()
+
+# create sessions table w/ aggregate metrics
+
+sessions = duckdb.sql("""
+    SELECT
+        distinct_id,
+        event,
+        MIN(time) AS start_time,
+        MAX(run_time) AS duration_s,
+        os,
+        browser,
+        city,
+        region,
+        country,
+        instance_name,
+        instance_familiar,
+        instance_location,
+        AVG(qp) AS avg_qp,
+        AVG(rtt_ms) AS avg_rtt,
+        AVG(stream_quality) * 100 as stream_quality
+    FROM (
+        SELECT
+            distinct_id,
+            event,
+            time,
+            run_time,
+            os,
+            browser,
+            city,
+            region,
+            country,
+            instance_name,
+            familiar AS instance_familiar,
+            location AS instance_location,
+            qp,
+            rtt * 1000 AS rtt_ms,
+            CASE
+                WHEN qp <= 27 AND rtt <= 200 THEN 1
+                ELSE 0
+                END AS stream_quality
+        FROM events_enriched
+        )
+    GROUP BY distinct_id, event, os, browser, city, region, country, instance_name, instance_familiar, instance_location
+""").df()
+
+duckdb.sql("SELECT * FROM sessions Limit 10").df()
+
+```
